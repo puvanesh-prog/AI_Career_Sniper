@@ -17,8 +17,10 @@ from app.config import get_settings
 from app.models.schemas import (
     ATSScoreBreakdown,
     CareerPortalMatch,
+    ExtractedJobIdentity,
     GapAnalysisResult,
     HumanApprovalSelection,
+    OfficialPortalMatch,
     OptimizationResult,
     OutreachAssets,
     ParsedJobDescription,
@@ -43,6 +45,7 @@ from app.services.parser import (
     parse_resume_to_structured,
     structured_resume_to_text,
 )
+from app.services.portal_bridge import bridge_to_official_portal
 from app.services.scorer import score_resume
 from app.services.scraper import scrape_job_description
 
@@ -115,6 +118,10 @@ def _init_session_state(db: DatabaseService) -> None:
         "gap_analysis": None,
         "optimization_result": None,
         "outreach_assets": None,
+        "bridge_identity": None,
+        "bridge_match": None,
+        "bridge_meta": None,
+        "bridge_pasted_text": "",
     }
     for k, v in defaults.items():
         if k not in st.session_state:
@@ -588,6 +595,177 @@ def render_sniper_tab(db: DatabaseService) -> None:
                     st.code(outreach.linkedin_followup_dm, language=None)
 
 
+def render_portal_bridge_tab() -> None:
+    st.subheader("🔗 LinkedIn / 3rd-Party → Official Career Portal Bypass")
+    st.caption(
+        "Paste any 3rd-party job link (LinkedIn, Naukri, Indeed, Wellfound, Instahyre) or job details "
+        "to locate the exact direct application URL on the company's official career portal / ATS."
+    )
+
+    bridge_url = st.text_input(
+        "3rd-Party Job URL (LinkedIn / Naukri / Indeed / Wellfound / Instahyre)",
+        placeholder="e.g., https://www.linkedin.com/jobs/view/data-scientist-at-google-4123456789",
+        key="bridge_url_input",
+    )
+    bridge_pasted = st.text_area(
+        "Optional: Paste Job Title / Description Text (Recommended if LinkedIn shows a login wall)",
+        value=st.session_state.get("bridge_pasted_text", ""),
+        height=140,
+        placeholder="Paste job text or JD snippet here if the 3rd-party site blocks automated access...",
+        key="bridge_pasted_input",
+    )
+    st.session_state["bridge_pasted_text"] = bridge_pasted
+
+    with st.expander("Optional Manual Overrides (Company / Role / Location / Job ID)", expanded=False):
+        mc1, mc2, mc3, mc4 = st.columns(4)
+        man_comp = mc1.text_input("Company Name", key="bridge_man_comp", placeholder="e.g., Google")
+        man_role = mc2.text_input("Job Title", key="bridge_man_role", placeholder="e.g., Data Scientist")
+        man_loc = mc3.text_input("Location", key="bridge_man_loc", placeholder="e.g., Bengaluru")
+        man_jid = mc4.text_input("Job ID", key="bridge_man_jid", placeholder="e.g., JR-10492")
+
+    if st.button("🔍 Find Official Career Portal Link", type="primary", use_container_width=True):
+        if not bridge_url.strip() and not bridge_pasted.strip() and not (man_comp.strip() and man_role.strip()):
+            st.error("Please paste a 3rd-party job URL or job details first.")
+        else:
+            with st.spinner("Extracting job identity, bypassing auth walls, and dorking official ATS portals..."):
+                identity, match, meta = bridge_to_official_portal(
+                    raw_input=bridge_url.strip() or bridge_pasted.strip(),
+                    pasted_text=bridge_pasted.strip(),
+                    manual_company=man_comp,
+                    manual_role=man_role,
+                    manual_location=man_loc,
+                    manual_job_id=man_jid,
+                )
+                st.session_state["bridge_identity"] = identity
+                st.session_state["bridge_match"] = match
+                st.session_state["bridge_meta"] = meta
+
+    identity: ExtractedJobIdentity | None = st.session_state.get("bridge_identity")
+    match: OfficialPortalMatch | None = st.session_state.get("bridge_match")
+    meta = st.session_state.get("bridge_meta")
+
+    if identity is not None:
+        if meta is not None and meta.auth_walled:
+            st.warning(
+                f"LinkedIn/3rd-party page returned an auth wall (HTTP {meta.status_code or 'Login Gate'}). "
+                "Extracted Role & Company cleanly from the URL slug / pasted fallback."
+            )
+
+        st.markdown("### 🏢 Detected Job Identity")
+        ic1, ic2, ic3, ic4 = st.columns(4)
+        ic1.metric("Company", identity.company_name)
+        ic2.metric("Role", identity.job_title)
+        ic3.metric("Job ID", identity.job_id or "Not listed")
+        ic4.metric("Location", identity.location or "Any / Remote")
+        if identity.official_career_domain_guess:
+            st.caption(
+                f"Extraction Source: `{identity.extraction_source}` • "
+                f"Official Career Domain Guess: `{identity.official_career_domain_guess}`"
+            )
+
+        if match is not None:
+            st.markdown("### 🎯 Verified Official Career Portal")
+            st.markdown(
+                f"<span class='badge-green'>{match.platform_badge}</span> &nbsp; "
+                f"<span class='badge-green'>Confidence: {match.confidence_score:.0f}%</span>",
+                unsafe_allow_html=True,
+            )
+            st.info(f"**Direct URL:** `{match.best_official_url}`\n\n{match.reasoning}")
+
+            cta1, cta2 = st.columns(2)
+            with cta1:
+                safe_best = (
+                    match.best_official_url
+                    if match.best_official_url.startswith("http")
+                    else f"https://{match.best_official_url}"
+                )
+                st.link_button(
+                    "🚀 Apply Directly on Official Career Page",
+                    url=safe_best,
+                    use_container_width=True,
+                    type="primary",
+                )
+            with cta2:
+                load_btn = st.button(
+                    "⚡ Auto-Load JD & Optimize Resume to 95%+ ATS",
+                    use_container_width=True,
+                    key="bridge_autoload_btn",
+                )
+
+            if match.fallback_careers_url:
+                safe_fb = (
+                    match.fallback_careers_url
+                    if match.fallback_careers_url.startswith("http")
+                    else f"https://{match.fallback_careers_url}"
+                )
+                st.link_button(
+                    "🔎 Open Official Company Careers Search Page (Fallback) ↗",
+                    url=safe_fb,
+                )
+
+            if match.ranked_candidates:
+                with st.expander("View Top Ranked Official Portal Candidates"):
+                    for idx, cand in enumerate(match.ranked_candidates, start=1):
+                        st.markdown(f"**{idx}. [{cand.platform}]** [{cand.title or cand.url}]({cand.url})")
+                        if cand.snippet:
+                            st.caption(cand.snippet[:220])
+
+            if load_btn:
+                with st.spinner(f"Scraping official JD from {match.platform_badge} and pre-loading ATS Optimizer..."):
+                    fallback_jd = bridge_pasted.strip()
+                    if not fallback_jd and meta is not None:
+                        fallback_jd = meta.json_ld_text or meta.body_snippet
+                    scraped = scrape_job_description(safe_best, raw_fallback_text=fallback_jd)
+                    loaded_jd = scraped.text.strip() if scraped.success else fallback_jd
+
+                    st.session_state["portal_match"] = CareerPortalMatch(
+                        official_url=safe_best,
+                        ats_platform=match.platform_badge,
+                        company_name=match.company_name,
+                        job_title=match.job_title,
+                        confidence_score=min(1.0, match.confidence_score / 100.0),
+                        is_direct_official_portal=match.is_direct_official_portal,
+                        reasoning=match.reasoning,
+                    )
+                    st.session_state["scraped_jd_text"] = loaded_jd
+                    st.session_state["optimization_result"] = None
+                    st.session_state["outreach_assets"] = None
+
+                    base_res = st.session_state.get("base_structured")
+                    if base_res is not None and len(loaded_jd) >= 40:
+                        parsed_jd = parse_job_description(
+                            loaded_jd,
+                            company_hint=match.company_name,
+                            title_hint=match.job_title,
+                        )
+                        init_score = score_resume(base_res, parsed_jd)
+                        gap = analyze_resume_gaps(base_res, parsed_jd, init_score)
+                        st.session_state["parsed_jd"] = parsed_jd
+                        st.session_state["initial_score"] = init_score
+                        st.session_state["gap_analysis"] = gap
+                        st.success(
+                            f"Official JD loaded (`{scraped.method}`) & Deep ATS Gap Analysis completed "
+                            f"(Initial Score: **{init_score.total_score:.1f}%**)! "
+                            "Switch to the **🎯 Career Sniper & 95%+ Tailor** tab to approve edits, "
+                            "export your 95%+ PDF/DOCX, and generate Cold Email / LinkedIn outreach."
+                        )
+                    elif len(loaded_jd) < 40:
+                        st.warning(
+                            "Official portal link was transferred to Tab 1, but the portal blocked live JD scraping. "
+                            "Paste the JD text in Tab 1 (or above) to run the ATS optimizer."
+                        )
+                    else:
+                        st.info(
+                            "Official portal URL & JD loaded into Tab 1! Upload & save your Base Resume in "
+                            "**🎯 Career Sniper & 95%+ Tailor** to run the 95%+ ATS Optimizer."
+                        )
+        else:
+            st.warning(
+                "No direct official career posting matched via DuckDuckGo. "
+                "Try refining the Company Name / Role in Manual Overrides above or pasting the JD directly in Tab 1."
+            )
+
+
 def render_tracker_tab(db: DatabaseService) -> None:
     st.subheader("📡 Automated 'Early Bird' Company & Role Tracker")
     st.caption(
@@ -688,14 +866,17 @@ def main() -> None:
     _init_session_state(db)
     render_header(db)
 
-    tab_sniper, tab_tracker, tab_settings = st.tabs([
+    tab_sniper, tab_bridge, tab_tracker, tab_settings = st.tabs([
         "🎯 Career Sniper & 95%+ Tailor",
+        "🔗 LinkedIn / 3rd-Party → Official Portal Bridge",
         "📡 Early Bird Job Tracker",
         "⚙️ Cloud Settings & Schema",
     ])
 
     with tab_sniper:
         render_sniper_tab(db)
+    with tab_bridge:
+        render_portal_bridge_tab()
     with tab_tracker:
         render_tracker_tab(db)
     with tab_settings:

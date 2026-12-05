@@ -12,6 +12,7 @@ from app.models.schemas import (
     GapAnalysisResult,
     HumanApprovalSelection,
     MissingKeywordSuggestion,
+    OfficialPortalCandidate,
     OutreachAssets,
     ParsedJobDescription,
     ProjectItem,
@@ -26,6 +27,13 @@ from app.services.database import DatabaseService, compute_job_hash
 from app.services.generator import generate_docx_bytes, generate_pdf_bytes
 from app.services.outreach_generator import _normalize_outreach_assets, generate_outreach_assets
 from app.services.parser import extract_resume_text, structured_resume_to_text
+from app.services.portal_bridge import (
+    _heuristic_extract_identity,
+    is_bridge_aggregator,
+    parse_third_party_url_slug,
+    rank_official_portals,
+    PublicMetadataResult,
+)
 from app.services.scorer import score_resume
 from app.services.scraper import _clean_html_to_text
 
@@ -322,3 +330,53 @@ def test_supabase_apierror_falls_back_to_sqlite(tmp_path: Path, caplog) -> None:
         assert db.list_tracked_targets() == []
         assert db.list_discovered_jobs() == []
         assert not db.is_job_discovered("abc123", "https://example.com/job/1")
+
+
+def test_portal_bridge_linkedin_slug_and_ranking() -> None:
+    li_url = "https://www.linkedin.com/jobs/view/junior-data-scientist-at-google-4123456789/?refId=abc"
+    comp, role, _ = parse_third_party_url_slug(li_url)
+    assert comp == "Google"
+    assert role == "Junior Data Scientist"
+
+    assert is_bridge_aggregator(li_url)
+    assert is_bridge_aggregator("https://www.ambitionbox.com/jobs")
+    assert is_bridge_aggregator("https://wellfound.com/jobs/123")
+    assert not is_bridge_aggregator("https://careers.google.com/jobs/results/123")
+    assert not is_bridge_aggregator("https://boards.greenhouse.io/razorpay/jobs/999")
+
+    # Simulate HTTP 999 LinkedIn auth wall -> heuristic extraction still succeeds from slug
+    auth_meta = PublicMetadataResult(
+        url=li_url,
+        status_code=999,
+        auth_walled=True,
+        title="Sign In | LinkedIn",
+        og_title="",
+        og_description="",
+        json_ld_text="",
+        body_snippet="",
+        slug_company=comp,
+        slug_role=role,
+        slug_job_id="",
+    )
+    identity = _heuristic_extract_identity(li_url, auth_meta, "", "", "", "", "")
+    assert identity.company_name == "Google"
+    assert identity.job_title == "Junior Data Scientist"
+    assert identity.extraction_source == "linkedin_url_slug"
+
+    candidates = [
+        OfficialPortalCandidate(
+            url="https://careers.google.com/",
+            title="Google Careers Home",
+            platform="Official Career Site",
+        ),
+        OfficialPortalCandidate(
+            url="https://boards.greenhouse.io/google/jobs/12345",
+            title="Junior Data Scientist - Google",
+            platform="Greenhouse ATS",
+        ),
+    ]
+    match = rank_official_portals(identity, candidates)
+    assert match is not None
+    assert match.best_official_url == "https://boards.greenhouse.io/google/jobs/12345"
+    assert match.is_direct_official_portal is True
+    assert match.confidence_score > 0

@@ -241,3 +241,45 @@ class OutreachAssets(BaseModel):
         default="",
         description="Concise LinkedIn follow-up DM under 500 characters sent after connection acceptance",
     )
+
+
+class ExtractedJobIdentity(BaseModel):
+    company_name: str = Field(..., description="Hiring company name (never 'LinkedIn', 'Naukri', or 'Indeed')")
+    job_title: str = Field(..., description="Clean normalized job role title")
+    job_id: Optional[str] = Field(default=None, description="Optional requisition/job ID e.g. 'JR-10492'")
+    location: Optional[str] = Field(default=None, description="City, State, Country, or Remote")
+    official_career_domain_guess: Optional[str] = Field(
+        default=None,
+        description="Likely official career domain or ATS board e.g. 'careers.google.com' or 'boards.greenhouse.io/razorpay'",
+    )
+    extraction_source: str = Field(
+        default="url_and_metadata",
+        description="How the identity was extracted (html_metadata, linkedin_url_slug, pasted_text, hybrid)",
+    )
+
+
+class OfficialPortalCandidate(BaseModel):
+    url: str
+    title: str
+    platform: str = "Official Career Site"
+    snippet: str = ""
+
+
+class OfficialPortalMatch(BaseModel):
+    best_official_url: str = Field(..., description="Best exact direct official apply page URL")
+    fallback_careers_url: Optional[str] = Field(
+        default=None,
+        description="Official company careers search page fallback if specific posting is behind JS search",
+    )
+    company_name: str
+    job_title: str
+    job_id: Optional[str] = None
+    location: Optional[str] = None
+    platform_badge: str = Field(
+        default="Official Career Site",
+        description="Platform badge e.g. Official Career Site, Workday ATS, Greenhouse ATS",
+    )
+    confidence_score: float = Field(default=0.0, ge=0.0, le=100.0, description="Confidence 0 to 100%")
+    reasoning: str = ""
+    is_direct_official_portal: bool = True
+    ranked_candidates: list[OfficialPortalCandidate] = Field(default_factory=list)

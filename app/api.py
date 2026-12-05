@@ -10,8 +10,10 @@ from app.config import get_settings
 from app.models.schemas import (
     ATSScoreBreakdown,
     CareerPortalMatch,
+    ExtractedJobIdentity,
     GapAnalysisResult,
     HumanApprovalSelection,
+    OfficialPortalMatch,
     OptimizationResult,
     OutreachAssets,
     ParsedJobDescription,
@@ -30,6 +32,7 @@ from app.services.career_finder import (
 from app.services.database import DatabaseService
 from app.services.generator import generate_docx_bytes, generate_pdf_bytes
 from app.services.outreach_generator import generate_outreach_assets
+from app.services.portal_bridge import bridge_to_official_portal
 from app.services.scorer import score_resume
 from app.services.scraper import scrape_job_description
 
@@ -78,6 +81,21 @@ class OutreachRequest(BaseModel):
     company_name: str = ""
     job_title: str = ""
     recruiter_name: str = ""
+
+
+class BridgeRequest(BaseModel):
+    raw_input: str = Field(..., min_length=2)
+    pasted_text: str = ""
+    manual_company: str = ""
+    manual_role: str = ""
+    manual_location: str = ""
+    manual_job_id: str = ""
+
+
+class BridgeResponse(BaseModel):
+    identity: ExtractedJobIdentity
+    match: OfficialPortalMatch | None = None
+    auth_walled: bool = False
 
 
 @app.get("/health")
@@ -138,6 +156,19 @@ def api_outreach(req: OutreachRequest) -> OutreachAssets:
         job_title=req.job_title,
         recruiter_name=req.recruiter_name,
     )
+
+
+@app.post("/api/sniper/bridge", response_model=BridgeResponse)
+def api_portal_bridge(req: BridgeRequest) -> BridgeResponse:
+    identity, match, meta = bridge_to_official_portal(
+        raw_input=req.raw_input,
+        pasted_text=req.pasted_text,
+        manual_company=req.manual_company,
+        manual_role=req.manual_role,
+        manual_location=req.manual_location,
+        manual_job_id=req.manual_job_id,
+    )
+    return BridgeResponse(identity=identity, match=match, auth_walled=meta.auth_walled)
 
 
 @app.post("/api/export/pdf")
