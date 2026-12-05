@@ -289,3 +289,36 @@ def test_outreach_generator_limits_and_formatting() -> None:
     assert "`" not in normalized.cold_email_body
     assert len(normalized.linkedin_connection_note) <= 280
     assert len(normalized.linkedin_followup_dm) <= 500
+
+
+def test_supabase_apierror_falls_back_to_sqlite(tmp_path: Path, caplog) -> None:
+    class _FakeAPIError(Exception):
+        pass
+
+    class _FailingQuery:
+        def __getattr__(self, _name: str):
+            return lambda *args, **kwargs: self
+
+        def execute(self):
+            raise _FakeAPIError("PGRST205: Could not find the table 'public.base_resumes'")
+
+    class _FailingSupabase:
+        def table(self, _name: str):
+            return _FailingQuery()
+
+    db = DatabaseService(force_sqlite=True, sqlite_path=str(tmp_path / "fallback.db"))
+    db._supabase = _FailingSupabase()
+    db._sqlite_initialized = False
+
+    with caplog.at_level("ERROR"):
+        assert db.get_base_resume() is None
+        assert "PGRST205" in (db.last_supabase_error or "")
+        assert "PGRST205" in caplog.text
+
+        db.save_base_resume("raw text", _sample_resume(), "resume.pdf")
+        loaded = db.get_base_resume()
+        assert loaded is not None
+        assert loaded["file_name"] == "resume.pdf"
+        assert db.list_tracked_targets() == []
+        assert db.list_discovered_jobs() == []
+        assert not db.is_job_discovered("abc123", "https://example.com/job/1")

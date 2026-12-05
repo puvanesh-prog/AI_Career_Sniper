@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import logging
 import sqlite3
 import uuid
 from datetime import datetime, timezone
@@ -17,6 +18,8 @@ from app.models.schemas import (
     StructuredResume,
     TrackedTargetRecord,
 )
+
+logger = logging.getLogger(__name__)
 
 SUPABASE_SCHEMA_SQL = """
 -- Run this once in your Supabase SQL Editor (Project -> SQL Editor -> New Query)
@@ -76,6 +79,8 @@ class DatabaseService:
         settings = get_settings()
         self._sqlite_path = sqlite_path or settings.sqlite_db_path
         self._supabase = None
+        self._sqlite_initialized = False
+        self.last_supabase_error: Optional[str] = None
         self.backend_name = "SQLite (Local Fallback)"
 
         if not force_sqlite and settings.has_supabase:
@@ -84,13 +89,26 @@ class DatabaseService:
 
                 self._supabase = create_client(settings.supabase_url, settings.supabase_key)
                 self.backend_name = "Supabase (PostgreSQL)"
-            except Exception:
+            except Exception as exc:
                 # Fall back cleanly to SQLite if Supabase client init fails
+                logger.error("Supabase client initialization failed: %s", exc)
+                self.last_supabase_error = str(exc)
                 self._supabase = None
                 self.backend_name = "SQLite (Local Fallback)"
 
         if self._supabase is None:
             self._init_sqlite()
+
+    def _ensure_sqlite_ready(self) -> None:
+        if not self._sqlite_initialized:
+            self._init_sqlite()
+
+    def _handle_supabase_error(self, operation: str, exc: Exception) -> None:
+        """Log exact PostgREST/Supabase error and initialize SQLite fallback safely."""
+        logger.error("Supabase error in %s: %s — falling back to SQLite.", operation, exc)
+        self.last_supabase_error = str(exc)
+        self.backend_name = "SQLite (Fallback)"
+        self._ensure_sqlite_ready()
 
     def _get_sqlite_conn(self) -> sqlite3.Connection:
         Path(self._sqlite_path).parent.mkdir(parents=True, exist_ok=True)
@@ -132,6 +150,7 @@ class DatabaseService:
                 );
                 """
             )
+        self._sqlite_initialized = True
 
     @staticmethod
     def _now_iso() -> str:
@@ -150,17 +169,21 @@ class DatabaseService:
         now = self._now_iso()
 
         if self._supabase is not None:
-            self._supabase.table("base_resumes").upsert(
-                {
-                    "id": "primary",
-                    "file_name": file_name,
-                    "raw_text": raw_text,
-                    "structured_json": payload_json,
-                    "updated_at": now,
-                }
-            ).execute()
-            return
+            try:
+                self._supabase.table("base_resumes").upsert(
+                    {
+                        "id": "primary",
+                        "file_name": file_name,
+                        "raw_text": raw_text,
+                        "structured_json": payload_json,
+                        "updated_at": now,
+                    }
+                ).execute()
+                return
+            except Exception as e:
+                self._handle_supabase_error("save_base_resume", e)
 
+        self._ensure_sqlite_ready()
         with self._get_sqlite_conn() as conn:
             conn.execute(
                 """
@@ -178,27 +201,31 @@ class DatabaseService:
     def get_base_resume(self) -> Optional[dict[str, Any]]:
         """Return dict with keys: raw_text, structured_resume, file_name, updated_at."""
         if self._supabase is not None:
-            resp = (
-                self._supabase.table("base_resumes")
-                .select("*")
-                .eq("id", "primary")
-                .limit(1)
-                .execute()
-            )
-            rows = resp.data or []
-            if not rows:
-                return None
-            row = rows[0]
-            s_data = row["structured_json"]
-            if isinstance(s_data, str):
-                s_data = json.loads(s_data)
-            return {
-                "file_name": row.get("file_name", "resume.pdf"),
-                "raw_text": row.get("raw_text", ""),
-                "structured_resume": StructuredResume.model_validate(s_data),
-                "updated_at": row.get("updated_at"),
-            }
+            try:
+                resp = (
+                    self._supabase.table("base_resumes")
+                    .select("*")
+                    .eq("id", "primary")
+                    .limit(1)
+                    .execute()
+                )
+                rows = resp.data or []
+                if not rows:
+                    return None
+                row = rows[0]
+                s_data = row["structured_json"]
+                if isinstance(s_data, str):
+                    s_data = json.loads(s_data)
+                return {
+                    "file_name": row.get("file_name", "resume.pdf"),
+                    "raw_text": row.get("raw_text", ""),
+                    "structured_resume": StructuredResume.model_validate(s_data),
+                    "updated_at": row.get("updated_at"),
+                }
+            except Exception as e:
+                self._handle_supabase_error("get_base_resume", e)
 
+        self._ensure_sqlite_ready()
         with self._get_sqlite_conn() as conn:
             cur = conn.execute("SELECT * FROM base_resumes WHERE id = ?", ("primary",))
             row = cur.fetchone()
@@ -227,30 +254,34 @@ class DatabaseService:
         loc_clean = location.strip() or "India / Remote"
 
         if self._supabase is not None:
-            resp = (
-                self._supabase.table("tracked_targets")
-                .insert(
-                    {
-                        "id": record_id,
-                        "company_name": company_clean,
-                        "target_role": role_clean,
-                        "location": loc_clean,
-                        "is_active": True,
-                        "created_at": now,
-                    }
+            try:
+                resp = (
+                    self._supabase.table("tracked_targets")
+                    .insert(
+                        {
+                            "id": record_id,
+                            "company_name": company_clean,
+                            "target_role": role_clean,
+                            "location": loc_clean,
+                            "is_active": True,
+                            "created_at": now,
+                        }
+                    )
+                    .execute()
                 )
-                .execute()
-            )
-            data = (resp.data or [{}])[0]
-            return TrackedTargetRecord(
-                id=str(data.get("id", record_id)),
-                company_name=company_clean,
-                target_role=role_clean,
-                location=loc_clean,
-                is_active=True,
-                created_at=data.get("created_at", now),
-            )
+                data = (resp.data or [{}])[0]
+                return TrackedTargetRecord(
+                    id=str(data.get("id", record_id)),
+                    company_name=company_clean,
+                    target_role=role_clean,
+                    location=loc_clean,
+                    is_active=True,
+                    created_at=data.get("created_at", now),
+                )
+            except Exception as e:
+                self._handle_supabase_error("add_tracked_target", e)
 
+        self._ensure_sqlite_ready()
         with self._get_sqlite_conn() as conn:
             conn.execute(
                 """
@@ -270,22 +301,26 @@ class DatabaseService:
 
     def list_tracked_targets(self, active_only: bool = False) -> list[TrackedTargetRecord]:
         if self._supabase is not None:
-            query = self._supabase.table("tracked_targets").select("*").order("created_at", desc=True)
-            if active_only:
-                query = query.eq("is_active", True)
-            resp = query.execute()
-            return [
-                TrackedTargetRecord(
-                    id=str(r["id"]),
-                    company_name=r["company_name"],
-                    target_role=r["target_role"],
-                    location=r.get("location", "India / Remote"),
-                    is_active=bool(r.get("is_active", True)),
-                    created_at=r.get("created_at"),
-                )
-                for r in (resp.data or [])
-            ]
+            try:
+                query = self._supabase.table("tracked_targets").select("*").order("created_at", desc=True)
+                if active_only:
+                    query = query.eq("is_active", True)
+                resp = query.execute()
+                return [
+                    TrackedTargetRecord(
+                        id=str(r["id"]),
+                        company_name=r["company_name"],
+                        target_role=r["target_role"],
+                        location=r.get("location", "India / Remote"),
+                        is_active=bool(r.get("is_active", True)),
+                        created_at=r.get("created_at"),
+                    )
+                    for r in (resp.data or [])
+                ]
+            except Exception as e:
+                self._handle_supabase_error("list_tracked_targets", e)
 
+        self._ensure_sqlite_ready()
         with self._get_sqlite_conn() as conn:
             sql = "SELECT * FROM tracked_targets"
             if active_only:
@@ -306,9 +341,13 @@ class DatabaseService:
 
     def toggle_tracked_target(self, target_id: str, is_active: bool) -> None:
         if self._supabase is not None:
-            self._supabase.table("tracked_targets").update({"is_active": is_active}).eq("id", target_id).execute()
-            return
+            try:
+                self._supabase.table("tracked_targets").update({"is_active": is_active}).eq("id", target_id).execute()
+                return
+            except Exception as e:
+                self._handle_supabase_error("toggle_tracked_target", e)
 
+        self._ensure_sqlite_ready()
         with self._get_sqlite_conn() as conn:
             conn.execute(
                 "UPDATE tracked_targets SET is_active = ? WHERE id = ?",
@@ -317,9 +356,13 @@ class DatabaseService:
 
     def delete_tracked_target(self, target_id: str) -> None:
         if self._supabase is not None:
-            self._supabase.table("tracked_targets").delete().eq("id", target_id).execute()
-            return
+            try:
+                self._supabase.table("tracked_targets").delete().eq("id", target_id).execute()
+                return
+            except Exception as e:
+                self._handle_supabase_error("delete_tracked_target", e)
 
+        self._ensure_sqlite_ready()
         with self._get_sqlite_conn() as conn:
             conn.execute("DELETE FROM tracked_targets WHERE id = ?", (target_id,))
 
@@ -329,26 +372,30 @@ class DatabaseService:
     def is_job_discovered(self, job_hash: str, official_url: Optional[str] = None) -> bool:
         norm_url = normalize_url(official_url) if official_url else None
         if self._supabase is not None:
-            resp = (
-                self._supabase.table("discovered_jobs")
-                .select("id")
-                .eq("job_hash", job_hash)
-                .limit(1)
-                .execute()
-            )
-            if resp.data:
-                return True
-            if norm_url:
-                resp_u = (
+            try:
+                resp = (
                     self._supabase.table("discovered_jobs")
-                    .select("official_url")
-                    .ilike("official_url", f"{norm_url}%")
+                    .select("id")
+                    .eq("job_hash", job_hash)
                     .limit(1)
                     .execute()
                 )
-                return bool(resp_u.data)
-            return False
+                if resp.data:
+                    return True
+                if norm_url:
+                    resp_u = (
+                        self._supabase.table("discovered_jobs")
+                        .select("official_url")
+                        .ilike("official_url", f"{norm_url}%")
+                        .limit(1)
+                        .execute()
+                    )
+                    return bool(resp_u.data)
+                return False
+            except Exception as e:
+                self._handle_supabase_error("is_job_discovered", e)
 
+        self._ensure_sqlite_ready()
         with self._get_sqlite_conn() as conn:
             row = conn.execute(
                 "SELECT id FROM discovered_jobs WHERE job_hash = ? LIMIT 1",
@@ -367,22 +414,26 @@ class DatabaseService:
         clean_url = normalize_url(record.official_url)
 
         if self._supabase is not None:
-            self._supabase.table("discovered_jobs").upsert(
-                {
-                    "id": record_id,
-                    "job_hash": record.job_hash,
-                    "company_name": record.company_name,
-                    "job_title": record.job_title,
-                    "official_url": clean_url,
-                    "ats_platform": record.ats_platform,
-                    "ats_score": float(record.ats_score),
-                    "telegram_sent": bool(record.telegram_sent),
-                    "discovered_at": now,
-                },
-                on_conflict="job_hash",
-            ).execute()
-            return record.model_copy(update={"id": record_id, "official_url": clean_url, "discovered_at": now})
+            try:
+                self._supabase.table("discovered_jobs").upsert(
+                    {
+                        "id": record_id,
+                        "job_hash": record.job_hash,
+                        "company_name": record.company_name,
+                        "job_title": record.job_title,
+                        "official_url": clean_url,
+                        "ats_platform": record.ats_platform,
+                        "ats_score": float(record.ats_score),
+                        "telegram_sent": bool(record.telegram_sent),
+                        "discovered_at": now,
+                    },
+                    on_conflict="job_hash",
+                ).execute()
+                return record.model_copy(update={"id": record_id, "official_url": clean_url, "discovered_at": now})
+            except Exception as e:
+                self._handle_supabase_error("record_discovered_job", e)
 
+        self._ensure_sqlite_ready()
         with self._get_sqlite_conn() as conn:
             conn.execute(
                 """
@@ -411,28 +462,32 @@ class DatabaseService:
 
     def list_discovered_jobs(self, limit: int = 50) -> list[DiscoveredJobRecord]:
         if self._supabase is not None:
-            resp = (
-                self._supabase.table("discovered_jobs")
-                .select("*")
-                .order("discovered_at", desc=True)
-                .limit(limit)
-                .execute()
-            )
-            return [
-                DiscoveredJobRecord(
-                    id=str(r["id"]),
-                    job_hash=r["job_hash"],
-                    company_name=r["company_name"],
-                    job_title=r["job_title"],
-                    official_url=r["official_url"],
-                    ats_platform=r.get("ats_platform", "Official Site"),
-                    ats_score=float(r.get("ats_score", 0.0)),
-                    telegram_sent=bool(r.get("telegram_sent", False)),
-                    discovered_at=r.get("discovered_at"),
+            try:
+                resp = (
+                    self._supabase.table("discovered_jobs")
+                    .select("*")
+                    .order("discovered_at", desc=True)
+                    .limit(limit)
+                    .execute()
                 )
-                for r in (resp.data or [])
-            ]
+                return [
+                    DiscoveredJobRecord(
+                        id=str(r["id"]),
+                        job_hash=r["job_hash"],
+                        company_name=r["company_name"],
+                        job_title=r["job_title"],
+                        official_url=r["official_url"],
+                        ats_platform=r.get("ats_platform", "Official Site"),
+                        ats_score=float(r.get("ats_score", 0.0)),
+                        telegram_sent=bool(r.get("telegram_sent", False)),
+                        discovered_at=r.get("discovered_at"),
+                    )
+                    for r in (resp.data or [])
+                ]
+            except Exception as e:
+                self._handle_supabase_error("list_discovered_jobs", e)
 
+        self._ensure_sqlite_ready()
         with self._get_sqlite_conn() as conn:
             rows = conn.execute(
                 "SELECT * FROM discovered_jobs ORDER BY discovered_at DESC LIMIT ?",
@@ -455,9 +510,13 @@ class DatabaseService:
 
     def mark_telegram_sent(self, job_hash: str) -> None:
         if self._supabase is not None:
-            self._supabase.table("discovered_jobs").update({"telegram_sent": True}).eq("job_hash", job_hash).execute()
-            return
+            try:
+                self._supabase.table("discovered_jobs").update({"telegram_sent": True}).eq("job_hash", job_hash).execute()
+                return
+            except Exception as e:
+                self._handle_supabase_error("mark_telegram_sent", e)
 
+        self._ensure_sqlite_ready()
         with self._get_sqlite_conn() as conn:
             conn.execute(
                 "UPDATE discovered_jobs SET telegram_sent = 1 WHERE job_hash = ?",
