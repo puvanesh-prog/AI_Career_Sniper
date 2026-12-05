@@ -1,0 +1,63 @@
+name: Early Bird AI Career Sniper
+
+on:
+  schedule:
+    # 03:30 UTC (9:00 AM IST) and 12:30 UTC (6:00 PM IST) daily
+    - cron: '30 3,12 * * *'
+  workflow_dispatch:
+    inputs:
+      dry_run:
+        description: 'Run without sending Telegram alerts or writing discovered_jobs'
+        required: false
+        default: 'false'
+        type: boolean
+
+concurrency:
+  group: ai-career-sniper-hunter
+  cancel-in-progress: true
+
+jobs:
+  hunt-jobs:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python 3.11
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+          cache: 'pip'
+
+      - name: Install system dependencies for WeasyPrint
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            libpango-1.0-0 libpangoft2-1.0-0 libpangocairo-1.0-0 \
+            libcairo2 libgdk-pixbuf-2.0-0 libffi-dev shared-mime-info fonts-liberation
+
+      - name: Install Python dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r requirements.txt
+
+      - name: Install Playwright Chromium browser
+        run: |
+          playwright install chromium
+          playwright install-deps chromium
+
+      - name: Run Early Bird Job Hunter
+        env:
+          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+          SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
+          SUPABASE_KEY: ${{ secrets.SUPABASE_KEY }}
+          TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+          TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
+        run: |
+          if [ "${{ github.event.inputs.dry_run }}" = "true" ]; then
+            python scheduler/hunt_jobs.py --dry-run
+          else
+            python scheduler/hunt_jobs.py
+          fi
