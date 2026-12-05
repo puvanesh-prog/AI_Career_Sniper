@@ -818,6 +818,15 @@ def render_settings_tab() -> None:
         "Environment secrets and API credentials are managed strictly server-side via "
         "host Secrets / `.env` and are intentionally never exposed or editable in the public UI."
     )
+    st.caption("Required server-side Secrets / `.env` template (static placeholder example):")
+    st.code(
+        'GEMINI_API_KEY = "AIzaSy..."\n'
+        'SUPABASE_URL = "https://xxxx.supabase.co"\n'
+        'SUPABASE_KEY = "eyJh..."\n'
+        'TELEGRAM_BOT_TOKEN = "123456:ABC..."\n'
+        'TELEGRAM_CHAT_ID = "987654321"',
+        language="toml",
+    )
 
     st.markdown("### 🗄️ Supabase Free-Tier SQL Schema")
     st.caption("Copy and run this SQL once in your Supabase SQL Editor to create the cloud tables:")
