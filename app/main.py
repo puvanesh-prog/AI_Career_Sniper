@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import os
 import sys
 from pathlib import Path
 
@@ -13,7 +12,6 @@ if str(ROOT_DIR) not in sys.path:
 
 import streamlit as st
 
-from app.config import get_settings
 from app.models.schemas import (
     ATSScoreBreakdown,
     CareerPortalMatch,
@@ -38,7 +36,6 @@ from app.services.career_finder import (
 )
 from app.services.database import SUPABASE_SCHEMA_SQL, DatabaseService
 from app.services.generator import generate_docx_bytes, generate_pdf_bytes
-from app.services.notifier import send_telegram_job_alert
 from app.services.outreach_generator import generate_outreach_assets
 from app.services.parser import (
     extract_resume_text,
@@ -154,10 +151,9 @@ def _render_rubric_breakdown(score: ATSScoreBreakdown, title: str) -> None:
     c4.metric("ATS Format (10%)", f"{score.formatting_compliance_score:.1f} / 10")
 
 
-def render_header(db: DatabaseService) -> None:
-    settings = get_settings()
+def render_header() -> None:
     st.markdown(
-        f"""
+        """
         <div class="hero-card">
           <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:8px;">
             <div>
@@ -167,10 +163,7 @@ def render_header(db: DatabaseService) -> None:
               </p>
             </div>
             <div style="display:flex; gap:8px; align-items:center;">
-              <span class="badge-green">DB: {db.backend_name}</span>
-              <span class="{'badge-green' if settings.has_gemini else 'badge-amber'}">
-                LLM: {'Gemini 2.5 Flash Ready' if settings.has_gemini else 'Gemini Key Missing'}
-              </span>
+              <span class="badge-green">95%+ ATS Engine</span>
             </div>
           </div>
         </div>
@@ -199,7 +192,7 @@ def render_sniper_tab(db: DatabaseService) -> None:
                     st.session_state["base_raw_text"] = raw_text
                     st.session_state["base_structured"] = structured
                     st.session_state["base_file_name"] = uploaded.name
-                st.success(f"Base resume '{uploaded.name}' saved to {db.backend_name}!")
+                st.success(f"Base resume '{uploaded.name}' saved successfully!")
 
     with col_status:
         base_struct: StructuredResume | None = st.session_state.get("base_structured")
@@ -819,43 +812,13 @@ def render_tracker_tab(db: DatabaseService) -> None:
         st.caption("No background job discoveries logged yet.")
 
 
-def render_settings_tab(db: DatabaseService) -> None:
-    st.subheader("⚙️ Zero-Cost Cloud Stack Status & Credentials")
-    settings = get_settings()
+def render_settings_tab() -> None:
+    st.subheader("🗄️ Database Schema & Deployment Notes")
+    st.info(
+        "Environment secrets and API credentials are managed strictly server-side via "
+        "host Secrets / `.env` and are intentionally never exposed or editable in the public UI."
+    )
 
-    s1, s2, s3 = st.columns(3)
-    s1.metric("Database Backend", db.backend_name)
-    s2.metric("Gemini 2.5 Flash", "Configured" if settings.has_gemini else "Missing Key")
-    s3.metric("Telegram Bot Alerts", "Configured" if settings.has_telegram else "Not Set")
-
-    st.markdown("### Runtime Key Override (Current Session Only)")
-    st.caption("For persistent cloud deployment, set these in Hugging Face Space Secrets & GitHub Actions Secrets.")
-    with st.form("runtime_env_form"):
-        gem_key = st.text_input("GEMINI_API_KEY", value=settings.gemini_api_key, type="password")
-        tg_tok = st.text_input("TELEGRAM_BOT_TOKEN", value=settings.telegram_bot_token, type="password")
-        tg_cid = st.text_input("TELEGRAM_CHAT_ID", value=settings.telegram_chat_id)
-        if st.form_submit_button("Apply Session Keys"):
-            os.environ["GEMINI_API_KEY"] = gem_key.strip()
-            os.environ["TELEGRAM_BOT_TOKEN"] = tg_tok.strip()
-            os.environ["TELEGRAM_CHAT_ID"] = tg_cid.strip()
-            get_settings.cache_clear()
-            st.success("Session environment keys updated!")
-            st.rerun()
-
-    if st.button("📨 Send Test Telegram Alert"):
-        ok, detail = send_telegram_job_alert(
-            company_name="AI Career Sniper",
-            job_title="Telegram Alert Connectivity Test",
-            official_url="https://github.com",
-            ats_platform="Test",
-            ats_score=98.5,
-        )
-        if ok:
-            st.success(detail)
-        else:
-            st.error(detail)
-
-    st.divider()
     st.markdown("### 🗄️ Supabase Free-Tier SQL Schema")
     st.caption("Copy and run this SQL once in your Supabase SQL Editor to create the cloud tables:")
     st.code(SUPABASE_SCHEMA_SQL, language="sql")
@@ -864,13 +827,13 @@ def render_settings_tab(db: DatabaseService) -> None:
 def main() -> None:
     db = _get_db()
     _init_session_state(db)
-    render_header(db)
+    render_header()
 
     tab_sniper, tab_bridge, tab_tracker, tab_settings = st.tabs([
         "🎯 Career Sniper & 95%+ Tailor",
         "🔗 LinkedIn / 3rd-Party → Official Portal Bridge",
         "📡 Early Bird Job Tracker",
-        "⚙️ Cloud Settings & Schema",
+        "⚙️ Settings & Schema",
     ])
 
     with tab_sniper:
@@ -880,7 +843,7 @@ def main() -> None:
     with tab_tracker:
         render_tracker_tab(db)
     with tab_settings:
-        render_settings_tab(db)
+        render_settings_tab()
 
 
 if __name__ == "__main__":
