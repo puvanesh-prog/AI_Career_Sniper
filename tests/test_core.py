@@ -380,3 +380,27 @@ def test_portal_bridge_linkedin_slug_and_ranking() -> None:
     assert match.best_official_url == "https://boards.greenhouse.io/google/jobs/12345"
     assert match.is_direct_official_portal is True
     assert match.confidence_score > 0
+
+
+def test_fastapi_routes_and_react_bundle_exist() -> None:
+    from app.api import FRONTEND_DIST, app
+
+    route_paths = {route.path for route in app.routes}
+    expected_routes = {
+        "/api/health",
+        "/api/schema",
+        "/api/resume",
+        "/api/resume/upload",
+        "/api/sniper/find-portal",
+        "/api/sniper/scrape",
+        "/api/sniper/bridge",
+        "/api/sniper/analyze",
+        "/api/sniper/optimize",
+        "/api/sniper/outreach",
+        "/api/export/pdf",
+        "/api/export/docx",
+        "/api/tracker/targets",
+        "/api/tracker/jobs",
+    }
+    assert expected_routes.issubset(route_paths)
+    assert (FRONTEND_DIST / "index.html").is_file()

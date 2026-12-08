@@ -20,7 +20,7 @@ A **100% Zero-Cost (₹0 / $0)**, cloud-first career portal bypasser, Human-in-t
 | **Portal Finder** | `duckduckgo-search` (`DDGS`) | Zero-API-key ATS dorking (`greenhouse.io`, `lever.co`, `myworkdayjobs.com`, `ashbyhq.com`, `smartrecruiters.com`, `keka.com`, `darwinbox.in`) |
 | **Live Scraper** | `playwright` (Chromium) + `beautifulsoup4` | Extracts clean JDs from JS-rendered portals (with pasted JD fallback) |
 | **Cloud DB** | Supabase PostgreSQL Free Tier (`supabase-py`) | Persists Base Resume, Watchlist Targets & Discovered Jobs (auto-falls back to SQLite locally) |
-| **Web UI & API** | Streamlit Dark-Mode UI + FastAPI | Single Docker container deployed free on Hugging Face Spaces (`port 7860`) |
+| **Web UI & API** | **React.js + Tailwind CSS** (`frontend/`) served by **FastAPI** (`app/api.py`) | Dark-mode SPA + REST API deployed on port `7860` / Render Free Tier (legacy Streamlit UI also preserved in `app/main.py`) |
 | **ATS Exporter** | `PyMuPDF`, `WeasyPrint`, `python-docx` | Generates clean, single-column, black-and-white ATS PDF & DOCX resumes |
 | **Auto Hunter** | GitHub Actions Cron + Telegram Bot API | Runs twice daily (9:00 AM & 6:00 PM IST) and pushes direct apply links + tailored PDFs |
 
@@ -114,7 +114,7 @@ A **100% Zero-Cost (₹0 / $0)**, cloud-first career portal bypasser, Human-in-t
 ## 💻 Local Development & Quick Testing
 
 ```bash
-cd ai-career-sniper
+cd AI_Career_Sniper
 python -m venv .venv
 # Windows: .venv\Scripts\activate  |  Linux/macOS: source .venv/bin/activate
 pip install -r requirements.txt
@@ -123,11 +123,13 @@ playwright install chromium
 # Copy env template (leave SUPABASE_URL blank to auto-use local SQLite fallback)
 cp .env.example .env
 
-# Run Streamlit UI (Port 7860)
-streamlit run app/main.py --server.port 7860
-
-# Or run FastAPI backend (Port 8000)
+# Option 1: Run Unified FastAPI + Built React UI (Port 8000)
+cd frontend && npm install && npm run build && cd ..
 uvicorn app.api:app --host 127.0.0.1 --port 8000
+
+# Option 2: Hot-Reload Dev Mode (FastAPI on 8000 + Vite React Dev Server on 5173)
+uvicorn app.api:app --host 127.0.0.1 --port 8000 --reload
+cd frontend && npm run dev
 
 # Run unit tests
 pytest -q

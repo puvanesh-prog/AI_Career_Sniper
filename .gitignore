@@ -9,5 +9,7 @@ venv/
 *.sqlite3
 .pytest_cache/
 dist/
+!frontend/dist/
+node_modules/
 build/
 *.egg-info/
