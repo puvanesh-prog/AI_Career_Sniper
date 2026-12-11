@@ -389,8 +389,12 @@ def test_fastapi_routes_and_react_bundle_exist() -> None:
     expected_routes = {
         "/api/health",
         "/api/schema",
+        "/api/auth/register",
+        "/api/auth/login",
+        "/api/auth/me",
         "/api/resume",
         "/api/resume/upload",
+        "/api/resume/preview-upload",
         "/api/sniper/find-portal",
         "/api/sniper/scrape",
         "/api/sniper/bridge",
@@ -404,3 +408,36 @@ def test_fastapi_routes_and_react_bundle_exist() -> None:
     }
     assert expected_routes.issubset(route_paths)
     assert (FRONTEND_DIST / "index.html").is_file()
+
+
+def test_user_auth_and_scoped_resume_isolation(tmp_path: Path) -> None:
+    from app.services.auth import (
+        create_session_token,
+        hash_password,
+        verify_password,
+        verify_session_token,
+    )
+
+    pw_hash = hash_password("SecretPass123")
+    assert verify_password("SecretPass123", pw_hash)
+    assert not verify_password("WrongPass", pw_hash)
+
+    db = DatabaseService(force_sqlite=True, sqlite_path=str(tmp_path / "auth.db"))
+    user = db.create_user("Puvanesh", "puvanesh@example.com", pw_hash)
+    assert user["email"] == "puvanesh@example.com"
+
+    fetched = db.get_user_by_email("puvanesh@example.com")
+    assert fetched is not None
+    assert fetched["id"] == user["id"]
+
+    token = create_session_token(user["id"], user["email"], user["name"])
+    verified = verify_session_token(token)
+    assert verified is not None
+    assert verified["id"] == user["id"]
+    assert verify_session_token(token + "tamper") is None
+
+    db.save_base_resume("user raw text", _sample_resume(), "user.pdf", resume_id=f"user:{user['id']}")
+    assert db.get_base_resume(resume_id="primary") is None
+    loaded = db.get_base_resume(resume_id=f"user:{user['id']}")
+    assert loaded is not None
+    assert loaded["file_name"] == "user.pdf"

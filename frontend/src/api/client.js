@@ -1,12 +1,31 @@
 const API_BASE = import.meta.env.VITE_API_BASE_URL || "";
 
+let authToken = "";
+let demoModeActive = false;
+
+export function setClientSession({ token = "", isDemo = false }) {
+  authToken = token || "";
+  demoModeActive = Boolean(isDemo);
+}
+
+function buildAuthHeaders(extra = {}) {
+  const headers = { ...extra };
+  if (authToken) {
+    headers.Authorization = `Bearer ${authToken}`;
+  }
+  if (demoModeActive) {
+    headers["X-Demo-Mode"] = "true";
+  }
+  return headers;
+}
+
 async function requestJson(path, options = {}) {
   const res = await fetch(`${API_BASE}${path}`, {
-    headers: {
+    ...options,
+    headers: buildAuthHeaders({
       "Content-Type": "application/json",
       ...(options.headers || {}),
-    },
-    ...options,
+    }),
   });
 
   if (!res.ok) {
@@ -27,13 +46,31 @@ export const api = {
 
   getSchemaInfo: () => requestJson("/api/schema"),
 
+  // Auth
+  register: (name, email, password) =>
+    requestJson("/api/auth/register", {
+      method: "POST",
+      body: JSON.stringify({ name, email, password }),
+    }),
+
+  login: (email, password) =>
+    requestJson("/api/auth/login", {
+      method: "POST",
+      body: JSON.stringify({ email, password }),
+    }),
+
+  getMe: () => requestJson("/api/auth/me"),
+
+  // Resume
   getBaseResume: () => requestJson("/api/resume"),
 
   uploadResumeFile: async (file) => {
     const form = new FormData();
     form.append("file", file);
-    const res = await fetch(`${API_BASE}/api/resume/upload`, {
+    const endpoint = demoModeActive ? "/api/resume/preview-upload" : "/api/resume/upload";
+    const res = await fetch(`${API_BASE}${endpoint}`, {
       method: "POST",
+      headers: buildAuthHeaders(),
       body: form,
     });
     if (!res.ok) {
@@ -55,6 +92,7 @@ export const api = {
       body: JSON.stringify({ raw_text: rawText, file_name: fileName }),
     }),
 
+  // Career Sniper & Bridge
   findOfficialPortal: (queryOrUrl, location = "") =>
     requestJson("/api/sniper/find-portal", {
       method: "POST",
@@ -106,7 +144,7 @@ export const api = {
     const endpoint = format === "pdf" ? "/api/export/pdf" : "/api/export/docx";
     const res = await fetch(`${API_BASE}${endpoint}`, {
       method: "POST",
-      headers: { "Content-Type": "application/json" },
+      headers: buildAuthHeaders({ "Content-Type": "application/json" }),
       body: JSON.stringify(resume),
     });
     if (!res.ok) {
@@ -123,6 +161,7 @@ export const api = {
     URL.revokeObjectURL(url);
   },
 
+  // Tracker
   listTargets: () => requestJson("/api/tracker/targets"),
 
   addTarget: (companyName, targetRole, location) =>

@@ -53,6 +53,14 @@ create table if not exists public.discovered_jobs (
     discovered_at timestamptz not null default now()
 );
 
+create table if not exists public.app_users (
+    id text primary key,
+    name text not null,
+    email text unique not null,
+    password_hash text not null,
+    created_at timestamptz not null default now()
+);
+
 create index if not exists idx_discovered_jobs_hash on public.discovered_jobs (job_hash);
 create index if not exists idx_discovered_jobs_url on public.discovered_jobs (official_url);
 """.strip()
@@ -148,9 +156,108 @@ class DatabaseService:
                     telegram_sent INTEGER NOT NULL DEFAULT 0,
                     discovered_at TEXT NOT NULL
                 );
+
+                CREATE TABLE IF NOT EXISTS app_users (
+                    id TEXT PRIMARY KEY,
+                    name TEXT NOT NULL,
+                    email TEXT UNIQUE NOT NULL,
+                    password_hash TEXT NOT NULL,
+                    created_at TEXT NOT NULL
+                );
                 """
             )
         self._sqlite_initialized = True
+
+    # ------------------------------------------------------------------
+    # User Authentication Operations (Normal Users)
+    # ------------------------------------------------------------------
+    def create_user(self, name: str, email: str, password_hash: str) -> dict[str, str]:
+        user_id = str(uuid.uuid4())
+        now = self._now_iso()
+        clean_name = name.strip() or "User"
+        clean_email = email.strip().lower()
+
+        if self._supabase is not None:
+            try:
+                self._supabase.table("app_users").insert(
+                    {
+                        "id": user_id,
+                        "name": clean_name,
+                        "email": clean_email,
+                        "password_hash": password_hash,
+                        "created_at": now,
+                    }
+                ).execute()
+                return {
+                    "id": user_id,
+                    "name": clean_name,
+                    "email": clean_email,
+                    "created_at": now,
+                }
+            except Exception as e:
+                if "duplicate" in str(e).lower() or "23505" in str(e):
+                    raise ValueError("An account with this email already exists.") from e
+                self._handle_supabase_error("create_user", e)
+
+        self._ensure_sqlite_ready()
+        with self._get_sqlite_conn() as conn:
+            try:
+                conn.execute(
+                    """
+                    INSERT INTO app_users (id, name, email, password_hash, created_at)
+                    VALUES (?, ?, ?, ?, ?)
+                    """,
+                    (user_id, clean_name, clean_email, password_hash, now),
+                )
+            except sqlite3.IntegrityError as exc:
+                raise ValueError("An account with this email already exists.") from exc
+        return {
+            "id": user_id,
+            "name": clean_name,
+            "email": clean_email,
+            "created_at": now,
+        }
+
+    def get_user_by_email(self, email: str) -> Optional[dict[str, str]]:
+        clean_email = email.strip().lower()
+        if self._supabase is not None:
+            try:
+                resp = (
+                    self._supabase.table("app_users")
+                    .select("*")
+                    .eq("email", clean_email)
+                    .limit(1)
+                    .execute()
+                )
+                rows = resp.data or []
+                if rows:
+                    r = rows[0]
+                    return {
+                        "id": str(r["id"]),
+                        "name": r["name"],
+                        "email": r["email"],
+                        "password_hash": r["password_hash"],
+                        "created_at": str(r.get("created_at", "")),
+                    }
+                return None
+            except Exception as e:
+                self._handle_supabase_error("get_user_by_email", e)
+
+        self._ensure_sqlite_ready()
+        with self._get_sqlite_conn() as conn:
+            row = conn.execute(
+                "SELECT * FROM app_users WHERE email = ? LIMIT 1",
+                (clean_email,),
+            ).fetchone()
+            if not row:
+                return None
+            return {
+                "id": row["id"],
+                "name": row["name"],
+                "email": row["email"],
+                "password_hash": row["password_hash"],
+                "created_at": row["created_at"],
+            }
 
     @staticmethod
     def _now_iso() -> str:
@@ -164,6 +271,7 @@ class DatabaseService:
         raw_text: str,
         structured_resume: StructuredResume,
         file_name: str = "resume.pdf",
+        resume_id: str = "primary",
     ) -> None:
         payload_json = structured_resume.model_dump()
         now = self._now_iso()
@@ -172,7 +280,7 @@ class DatabaseService:
             try:
                 self._supabase.table("base_resumes").upsert(
                     {
-                        "id": "primary",
+                        "id": resume_id,
                         "file_name": file_name,
                         "raw_text": raw_text,
                         "structured_json": payload_json,
@@ -195,17 +303,17 @@ class DatabaseService:
                     structured_json = excluded.structured_json,
                     updated_at = excluded.updated_at
                 """,
-                ("primary", file_name, raw_text, json.dumps(payload_json), now),
+                (resume_id, file_name, raw_text, json.dumps(payload_json), now),
             )
 
-    def get_base_resume(self) -> Optional[dict[str, Any]]:
+    def get_base_resume(self, resume_id: str = "primary") -> Optional[dict[str, Any]]:
         """Return dict with keys: raw_text, structured_resume, file_name, updated_at."""
         if self._supabase is not None:
             try:
                 resp = (
                     self._supabase.table("base_resumes")
                     .select("*")
-                    .eq("id", "primary")
+                    .eq("id", resume_id)
                     .limit(1)
                     .execute()
                 )
@@ -227,7 +335,7 @@ class DatabaseService:
 
         self._ensure_sqlite_ready()
         with self._get_sqlite_conn() as conn:
-            cur = conn.execute("SELECT * FROM base_resumes WHERE id = ?", ("primary",))
+            cur = conn.execute("SELECT * FROM base_resumes WHERE id = ?", (resume_id,))
             row = cur.fetchone()
             if not row:
                 return None

@@ -1,10 +1,25 @@
 import { useEffect, useState } from "react";
-import { Crosshair, Database, Link2, Radio, Target } from "lucide-react";
-import { api } from "./api/client";
+import {
+  Crosshair,
+  Database,
+  Home,
+  Link2,
+  Lock,
+  LogOut,
+  Radio,
+  Target,
+  User,
+} from "lucide-react";
+import { api, setClientSession } from "./api/client";
+import LandingPage from "./components/LandingPage";
+import LoginPage from "./components/LoginPage";
 import PortalBridgeTab from "./components/PortalBridgeTab";
 import SchemaTab from "./components/SchemaTab";
 import SniperTab from "./components/SniperTab";
 import TrackerTab from "./components/TrackerTab";
+import { DEMO_JD_TEXT, DEMO_PORTAL_MATCH, DEMO_RESUME } from "./data/demoSampleData";
+
+const AUTH_STORAGE_KEY = "career_sniper_auth_v1";
 
 const TABS = [
   { id: "sniper", label: "Career Sniper & 95%+ Tailor", icon: Target },
@@ -14,6 +29,9 @@ const TABS = [
 ];
 
 export default function App() {
+  const [view, setView] = useState("landing"); // "landing" | "login" | "workspace"
+  const [session, setSession] = useState({ mode: "guest", token: "", user: null });
+
   const [activeTab, setActiveTab] = useState("sniper");
   const [baseResume, setBaseResume] = useState(null);
   const [portalMatch, setPortalMatch] = useState(null);
@@ -22,16 +40,86 @@ export default function App() {
   const [optimizationResult, setOptimizationResult] = useState(null);
   const [outreachAssets, setOutreachAssets] = useState(null);
 
+  // Restore saved normal-user session if still valid
   useEffect(() => {
-    api
-      .getBaseResume()
-      .then((res) => {
-        if (res?.resume) {
-          setBaseResume(res.resume);
-        }
-      })
-      .catch(() => {});
+    try {
+      const raw = localStorage.getItem(AUTH_STORAGE_KEY);
+      if (!raw) return;
+      const parsed = JSON.parse(raw);
+      if (!parsed?.token) return;
+      setClientSession({ token: parsed.token, isDemo: false });
+      api
+        .getMe()
+        .then((user) => {
+          setSession({ mode: "user", token: parsed.token, user });
+          setView("workspace");
+          return api.getBaseResume();
+        })
+        .then((res) => {
+          if (res?.resume) setBaseResume(res.resume);
+        })
+        .catch(() => {
+          localStorage.removeItem(AUTH_STORAGE_KEY);
+          setClientSession({ token: "", isDemo: false });
+        });
+    } catch {
+      // ignore corrupted storage
+    }
   }, []);
+
+  const enterDemoMode = () => {
+    localStorage.removeItem(AUTH_STORAGE_KEY);
+    setClientSession({ token: "", isDemo: true });
+    setSession({
+      mode: "demo",
+      token: "",
+      user: { name: "Demo Visitor", email: "demo@local.sandbox" },
+    });
+    setBaseResume(DEMO_RESUME);
+    setPortalMatch(DEMO_PORTAL_MATCH);
+    setJdText(DEMO_JD_TEXT);
+    setAnalysisData(null);
+    setOptimizationResult(null);
+    setOutreachAssets(null);
+    setActiveTab("sniper");
+    setView("workspace");
+  };
+
+  const handleUserAuthenticated = async ({ token, user }) => {
+    localStorage.setItem(AUTH_STORAGE_KEY, JSON.stringify({ token, user }));
+    setClientSession({ token, isDemo: false });
+    setSession({ mode: "user", token, user });
+    setBaseResume(null);
+    setPortalMatch(null);
+    setJdText("");
+    setAnalysisData(null);
+    setOptimizationResult(null);
+    setOutreachAssets(null);
+    setActiveTab("sniper");
+    setView("workspace");
+
+    try {
+      const res = await api.getBaseResume();
+      if (res?.resume) {
+        setBaseResume(res.resume);
+      }
+    } catch {
+      // ignore
+    }
+  };
+
+  const handleLogout = () => {
+    localStorage.removeItem(AUTH_STORAGE_KEY);
+    setClientSession({ token: "", isDemo: false });
+    setSession({ mode: "guest", token: "", user: null });
+    setBaseResume(null);
+    setPortalMatch(null);
+    setJdText("");
+    setAnalysisData(null);
+    setOptimizationResult(null);
+    setOutreachAssets(null);
+    setView("landing");
+  };
 
   const handleAutoLoadFromBridge = ({
     portalMatch: nextMatch,
@@ -46,10 +134,51 @@ export default function App() {
     setActiveTab("sniper");
   };
 
+  if (view === "landing") {
+    return (
+      <LandingPage
+        onGoLogin={() => setView("login")}
+        onStartDemo={enterDemoMode}
+      />
+    );
+  }
+
+  if (view === "login") {
+    return (
+      <LoginPage
+        onBackToLanding={() => setView("landing")}
+        onUserAuthenticated={handleUserAuthenticated}
+        onEnterDemo={enterDemoMode}
+      />
+    );
+  }
+
+  const isDemo = session.mode === "demo";
+
   return (
     <div className="min-h-screen bg-[#0B0F17] text-gray-100">
       <div className="mx-auto max-w-6xl px-4 py-6 sm:px-6">
-        {/* Hero Header */}
+        {/* Demo Privacy Banner */}
+        {isDemo && (
+          <div className="mb-4 flex flex-wrap items-center justify-between gap-3 rounded-xl border border-sky-500/40 bg-sky-500/10 px-4 py-2.5 text-xs text-sky-200">
+            <div className="flex items-center gap-2">
+              <Lock className="h-4 w-4 shrink-0 text-sky-400" />
+              <span>
+                <strong>Demo Mode Active:</strong> Sample resume &amp; JD loaded. Nothing you upload
+                or edit is written to the database.
+              </span>
+            </div>
+            <button
+              type="button"
+              onClick={() => setView("login")}
+              className="rounded-lg border border-sky-400/50 bg-sky-600/30 px-2.5 py-1 font-semibold text-white transition hover:bg-sky-600"
+            >
+              Switch to User Login
+            </button>
+          </div>
+        )}
+
+        {/* Workspace Header */}
         <header className="mb-6 rounded-2xl border border-[#1F2937] bg-gradient-to-br from-[#111827] to-[#0F172A] p-5 shadow-lg">
           <div className="flex flex-wrap items-center justify-between gap-4">
             <div>
@@ -62,9 +191,38 @@ export default function App() {
                 Tailoring &bull; React + Tailwind + FastAPI
               </p>
             </div>
-            <span className="rounded-full border border-emerald-500/40 bg-emerald-500/15 px-3 py-1 text-xs font-semibold text-emerald-300">
-              95%+ ATS Engine
-            </span>
+
+            <div className="flex flex-wrap items-center gap-2">
+              {isDemo ? (
+                <span className="inline-flex items-center gap-1.5 rounded-full border border-sky-500/40 bg-sky-500/15 px-3 py-1 text-xs font-semibold text-sky-300">
+                  <Lock className="h-3.5 w-3.5" />
+                  Demo &bull; No DB Writes
+                </span>
+              ) : (
+                <span className="inline-flex items-center gap-1.5 rounded-full border border-emerald-500/40 bg-emerald-500/15 px-3 py-1 text-xs font-semibold text-emerald-300">
+                  <User className="h-3.5 w-3.5" />
+                  {session.user?.name || session.user?.email}
+                </span>
+              )}
+
+              <button
+                type="button"
+                onClick={() => setView("landing")}
+                className="inline-flex items-center gap-1.5 rounded-lg border border-[#243044] bg-[#0B0F17] px-3 py-1.5 text-xs font-medium text-gray-300 transition hover:border-emerald-500/50 hover:text-white"
+              >
+                <Home className="h-3.5 w-3.5" />
+                Home
+              </button>
+
+              <button
+                type="button"
+                onClick={handleLogout}
+                className="inline-flex items-center gap-1.5 rounded-lg border border-[#243044] bg-[#0B0F17] px-3 py-1.5 text-xs font-medium text-gray-300 transition hover:border-red-500/50 hover:text-red-300"
+              >
+                <LogOut className="h-3.5 w-3.5" />
+                {isDemo ? "Exit Demo" : "Logout"}
+              </button>
+            </div>
           </div>
         </header>
 
@@ -95,6 +253,7 @@ export default function App() {
         <main>
           {activeTab === "sniper" && (
             <SniperTab
+              isDemo={isDemo}
               baseResume={baseResume}
               setBaseResume={setBaseResume}
               portalMatch={portalMatch}
@@ -115,7 +274,7 @@ export default function App() {
               onAutoLoadToSniper={handleAutoLoadFromBridge}
             />
           )}
-          {activeTab === "tracker" && <TrackerTab />}
+          {activeTab === "tracker" && <TrackerTab isDemo={isDemo} />}
           {activeTab === "schema" && <SchemaTab />}
         </main>
       </div>

@@ -1,8 +1,9 @@
 import { useEffect, useState } from "react";
-import { ExternalLink, Loader2, Plus, Radio, Trash2 } from "lucide-react";
+import { ExternalLink, Loader2, Lock, Plus, Radio, Trash2 } from "lucide-react";
 import { api } from "../api/client";
+import { DEMO_DISCOVERED_JOBS, DEMO_WATCHLIST } from "../data/demoSampleData";
 
-export default function TrackerTab() {
+export default function TrackerTab({ isDemo = false }) {
   const [targets, setTargets] = useState([]);
   const [jobs, setJobs] = useState([]);
   const [companyName, setCompanyName] = useState("");
@@ -14,8 +15,15 @@ export default function TrackerTab() {
   const [notice, setNotice] = useState("");
 
   const loadData = async () => {
-    setLoading(true);
     setError("");
+    if (isDemo) {
+      setTargets(DEMO_WATCHLIST);
+      setJobs(DEMO_DISCOVERED_JOBS);
+      setLoading(false);
+      return;
+    }
+
+    setLoading(true);
     try {
       const [tList, jList] = await Promise.all([
         api.listTargets(),
@@ -32,7 +40,7 @@ export default function TrackerTab() {
 
   useEffect(() => {
     loadData();
-  }, []);
+  }, [isDemo]);
 
   const handleAddTarget = async (e) => {
     e.preventDefault();
@@ -43,6 +51,25 @@ export default function TrackerTab() {
     setSubmitting(true);
     setError("");
     setNotice("");
+
+    if (isDemo) {
+      const localItem = {
+        id: `demo-${Date.now()}`,
+        company_name: companyName.trim(),
+        target_role: targetRole.trim(),
+        location: location.trim() || "India / Remote",
+        is_active: true,
+      };
+      setTargets((prev) => [localItem, ...prev]);
+      setNotice(
+        `Added ${localItem.company_name} — ${localItem.target_role} to local Demo sandbox (not saved to database).`
+      );
+      setCompanyName("");
+      setTargetRole("");
+      setSubmitting(false);
+      return;
+    }
+
     try {
       const created = await api.addTarget(
         companyName.trim(),
@@ -61,8 +88,14 @@ export default function TrackerTab() {
   };
 
   const handleToggle = async (target) => {
+    const next = !target.is_active;
+    if (isDemo) {
+      setTargets((prev) =>
+        prev.map((t) => (t.id === target.id ? { ...t, is_active: next } : t))
+      );
+      return;
+    }
     try {
-      const next = !target.is_active;
       await api.toggleTarget(target.id, next);
       setTargets((prev) =>
         prev.map((t) => (t.id === target.id ? { ...t, is_active: next } : t))
@@ -73,6 +106,10 @@ export default function TrackerTab() {
   };
 
   const handleDelete = async (targetId) => {
+    if (isDemo) {
+      setTargets((prev) => prev.filter((t) => t.id !== targetId));
+      return;
+    }
     try {
       await api.deleteTarget(targetId);
       setTargets((prev) => prev.filter((t) => t.id !== targetId));
@@ -83,6 +120,16 @@ export default function TrackerTab() {
 
   return (
     <div className="space-y-6">
+      {isDemo && (
+        <div className="flex items-center gap-2.5 rounded-xl border border-sky-500/40 bg-sky-500/10 px-4 py-3 text-sm text-sky-200">
+          <Lock className="h-4 w-4 shrink-0 text-sky-400" />
+          <span>
+            <strong>Demo Sandbox Active:</strong> Targets and discoveries below run strictly in
+            your browser memory and are never written to the database.
+          </span>
+        </div>
+      )}
+
       <div className="rounded-xl border border-[#243044] bg-[#131B29] p-5">
         <div className="mb-4 flex items-start justify-between gap-4">
           <div>
@@ -100,7 +147,7 @@ export default function TrackerTab() {
             onClick={loadData}
             className="rounded-lg border border-[#243044] bg-[#0B0F17] px-3 py-1.5 text-xs font-medium text-gray-300 hover:border-emerald-500/50 hover:text-emerald-300"
           >
-            Refresh
+            {isDemo ? "Reset Demo" : "Refresh"}
           </button>
         </div>
 

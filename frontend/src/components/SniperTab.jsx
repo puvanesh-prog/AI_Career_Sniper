@@ -20,6 +20,7 @@ function ensureHttp(url) {
 }
 
 export default function SniperTab({
+  isDemo = false,
   baseResume,
   setBaseResume,
   portalMatch,
@@ -71,7 +72,11 @@ export default function SniperTab({
     try {
       const saved = await api.uploadResumeFile(selectedFile);
       setBaseResume(saved);
-      setNotice(`Base resume '${saved.file_name}' parsed and saved successfully!`);
+      setNotice(
+        isDemo
+          ? `Resume '${saved.file_name}' parsed in browser memory (Demo Mode — zero database writes).`
+          : `Base resume '${saved.file_name}' parsed and saved successfully!`
+      );
     } catch (err) {
       setError(err.message);
     } finally {
@@ -269,7 +274,16 @@ export default function SniperTab({
 
       {/* STEP 1: Base Resume Vault */}
       <section className="rounded-xl border border-[#243044] bg-[#131B29] p-5">
-        <h2 className="text-base font-bold text-white">1. Base Resume Vault (Uploaded Once)</h2>
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <h2 className="text-base font-bold text-white">
+            1. Base Resume Vault ({isDemo ? "Demo In-Memory Sandbox" : "Uploaded Once"})
+          </h2>
+          {isDemo && (
+            <span className="rounded-full border border-sky-500/40 bg-sky-500/10 px-2.5 py-0.5 text-[11px] font-semibold text-sky-300">
+              Zero DB Writes
+            </span>
+          )}
+        </div>
         <div className="mt-4 grid grid-cols-1 gap-4 lg:grid-cols-3">
           <div className="space-y-3 lg:col-span-2">
             <label className="flex cursor-pointer flex-col items-center justify-center rounded-xl border-2 border-dashed border-[#2A3950] bg-[#0B0F17] p-5 text-center transition hover:border-emerald-500/50">
@@ -278,7 +292,9 @@ export default function SniperTab({
                 {selectedFile ? selectedFile.name : "Choose a PDF or DOCX Resume"}
               </span>
               <span className="mt-1 text-xs text-gray-500">
-                Parsed once with PyMuPDF / python-docx + Gemini and persisted to your database
+                {isDemo
+                  ? "Parsed in memory for this Demo session only — never stored in the database"
+                  : "Parsed once with PyMuPDF / python-docx + Gemini and persisted to your database"}
               </span>
               <input
                 type="file"

@@ -5,7 +5,7 @@ from __future__ import annotations
 from pathlib import Path
 from typing import Any, Optional
 
-from fastapi import FastAPI, File, HTTPException, UploadFile
+from fastapi import FastAPI, File, Header, HTTPException, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, Response
 from fastapi.staticfiles import StaticFiles
@@ -29,6 +29,12 @@ from app.services.analyzer import (
     analyze_resume_gaps,
     optimize_to_target_ats,
     parse_job_description,
+)
+from app.services.auth import (
+    create_session_token,
+    hash_password,
+    verify_password,
+    verify_session_token,
 )
 from app.services.career_finder import (
     extract_company_and_role_from_input,
@@ -156,6 +162,81 @@ class BridgeResponse(BaseModel):
     extracted_jd_fallback: str = ""
 
 
+class RegisterRequest(BaseModel):
+    name: str = Field(..., min_length=1, max_length=80)
+    email: str = Field(..., min_length=4, max_length=160)
+    password: str = Field(..., min_length=6, max_length=128)
+
+
+class LoginRequest(BaseModel):
+    email: str = Field(..., min_length=4, max_length=160)
+    password: str = Field(..., min_length=1, max_length=128)
+
+
+class AuthUser(BaseModel):
+    id: str
+    name: str
+    email: str
+
+
+class AuthResponse(BaseModel):
+    token: str
+    user: AuthUser
+
+
+def _resolve_user(authorization: Optional[str]) -> Optional[dict[str, str]]:
+    if not authorization or not authorization.lower().startswith("bearer "):
+        return None
+    token = authorization.split(" ", 1)[1].strip()
+    return verify_session_token(token)
+
+
+def _assert_not_demo(x_demo_mode: Optional[str]) -> None:
+    if x_demo_mode and x_demo_mode.strip().lower() in ("1", "true", "yes"):
+        raise HTTPException(
+            status_code=403,
+            detail="Demo mode is read-only for database persistence. Sign in as a user to save data.",
+        )
+
+
+# ------------------------------------------------------------------
+# User Authentication Endpoints (Normal Users)
+# ------------------------------------------------------------------
+@app.post("/api/auth/register", response_model=AuthResponse)
+def api_register(req: RegisterRequest) -> AuthResponse:
+    db = DatabaseService()
+    try:
+        user = db.create_user(req.name, req.email, hash_password(req.password))
+    except ValueError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+    token = create_session_token(user["id"], user["email"], user["name"])
+    return AuthResponse(
+        token=token,
+        user=AuthUser(id=user["id"], name=user["name"], email=user["email"]),
+    )
+
+
+@app.post("/api/auth/login", response_model=AuthResponse)
+def api_login(req: LoginRequest) -> AuthResponse:
+    db = DatabaseService()
+    user = db.get_user_by_email(req.email)
+    if not user or not verify_password(req.password, user["password_hash"]):
+        raise HTTPException(status_code=401, detail="Invalid email or password.")
+    token = create_session_token(user["id"], user["email"], user["name"])
+    return AuthResponse(
+        token=token,
+        user=AuthUser(id=user["id"], name=user["name"], email=user["email"]),
+    )
+
+
+@app.get("/api/auth/me", response_model=AuthUser)
+def api_me(authorization: Optional[str] = Header(default=None)) -> AuthUser:
+    user = _resolve_user(authorization)
+    if not user:
+        raise HTTPException(status_code=401, detail="Invalid or expired session token.")
+    return AuthUser(**user)
+
+
 # ------------------------------------------------------------------
 # Health & Non-Secret Schema Endpoints
 # ------------------------------------------------------------------
@@ -185,9 +266,16 @@ def get_schema_info() -> dict[str, str]:
 # Base Resume Vault Endpoints (Supabase / SQLite)
 # ------------------------------------------------------------------
 @app.get("/api/resume")
-def api_get_base_resume() -> dict[str, Any]:
+def api_get_base_resume(
+    authorization: Optional[str] = Header(default=None),
+    x_demo_mode: Optional[str] = Header(default=None),
+) -> dict[str, Any]:
+    if x_demo_mode and x_demo_mode.strip().lower() in ("1", "true", "yes"):
+        return {"resume": None}
+    user = _resolve_user(authorization)
+    resume_id = f"user:{user['id']}" if user else "primary"
     db = DatabaseService()
-    saved = db.get_base_resume()
+    saved = db.get_base_resume(resume_id=resume_id)
     if not saved:
         return {"resume": None}
     struct_res: StructuredResume = saved["structured_resume"]
@@ -202,8 +290,40 @@ def api_get_base_resume() -> dict[str, Any]:
     }
 
 
+@app.post("/api/resume/preview-upload", response_model=ResumeResponse)
+async def api_preview_resume_upload(file: UploadFile = File(...)) -> ResumeResponse:
+    """Stateless parse-only endpoint for Demo Mode (never writes to database)."""
+    file_name = file.filename or "resume.pdf"
+    file_bytes = await file.read()
+    if not file_bytes:
+        raise HTTPException(status_code=400, detail="Uploaded file is empty.")
+    try:
+        raw_text = extract_resume_text(file_bytes, file_name)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+    if len(raw_text.strip()) < 20:
+        raise HTTPException(status_code=400, detail="Could not extract readable text from file.")
+
+    structured = parse_resume_to_structured(raw_text)
+    return ResumeResponse(
+        file_name=file_name,
+        raw_text=raw_text,
+        plain_text=structured_resume_to_text(structured),
+        structured_resume=structured,
+    )
+
+
 @app.post("/api/resume/upload", response_model=ResumeResponse)
-async def api_upload_base_resume(file: UploadFile = File(...)) -> ResumeResponse:
+async def api_upload_base_resume(
+    file: UploadFile = File(...),
+    authorization: Optional[str] = Header(default=None),
+    x_demo_mode: Optional[str] = Header(default=None),
+) -> ResumeResponse:
+    _assert_not_demo(x_demo_mode)
+    user = _resolve_user(authorization)
+    resume_id = f"user:{user['id']}" if user else "primary"
+
     file_name = file.filename or "resume.pdf"
     file_bytes = await file.read()
     if not file_bytes:
@@ -218,7 +338,7 @@ async def api_upload_base_resume(file: UploadFile = File(...)) -> ResumeResponse
 
     structured = parse_resume_to_structured(raw_text)
     db = DatabaseService()
-    db.save_base_resume(raw_text, structured, file_name)
+    db.save_base_resume(raw_text, structured, file_name, resume_id=resume_id)
     return ResumeResponse(
         file_name=file_name,
         raw_text=raw_text,
@@ -228,10 +348,18 @@ async def api_upload_base_resume(file: UploadFile = File(...)) -> ResumeResponse
 
 
 @app.post("/api/resume/text", response_model=ResumeResponse)
-def api_save_resume_text(req: ResumeTextRequest) -> ResumeResponse:
+def api_save_resume_text(
+    req: ResumeTextRequest,
+    authorization: Optional[str] = Header(default=None),
+    x_demo_mode: Optional[str] = Header(default=None),
+) -> ResumeResponse:
+    _assert_not_demo(x_demo_mode)
+    user = _resolve_user(authorization)
+    resume_id = f"user:{user['id']}" if user else "primary"
+
     structured = parse_resume_to_structured(req.raw_text.strip())
     db = DatabaseService()
-    db.save_base_resume(req.raw_text.strip(), structured, req.file_name)
+    db.save_base_resume(req.raw_text.strip(), structured, req.file_name, resume_id=resume_id)
     return ResumeResponse(
         file_name=req.file_name,
         raw_text=req.raw_text.strip(),
@@ -353,20 +481,33 @@ def api_list_targets() -> list[TrackedTargetRecord]:
 
 
 @app.post("/api/tracker/targets", response_model=TrackedTargetRecord)
-def api_add_target(req: CreateTargetRequest) -> TrackedTargetRecord:
+def api_add_target(
+    req: CreateTargetRequest,
+    x_demo_mode: Optional[str] = Header(default=None),
+) -> TrackedTargetRecord:
+    _assert_not_demo(x_demo_mode)
     db = DatabaseService()
     return db.add_tracked_target(req.company_name, req.target_role, req.location)
 
 
 @app.patch("/api/tracker/targets/{target_id}")
-def api_toggle_target(target_id: str, req: ToggleTargetRequest) -> dict[str, str | bool]:
+def api_toggle_target(
+    target_id: str,
+    req: ToggleTargetRequest,
+    x_demo_mode: Optional[str] = Header(default=None),
+) -> dict[str, str | bool]:
+    _assert_not_demo(x_demo_mode)
     db = DatabaseService()
     db.toggle_tracked_target(target_id, req.is_active)
     return {"id": target_id, "is_active": req.is_active}
 
 
 @app.delete("/api/tracker/targets/{target_id}")
-def api_delete_target(target_id: str) -> dict[str, str]:
+def api_delete_target(
+    target_id: str,
+    x_demo_mode: Optional[str] = Header(default=None),
+) -> dict[str, str]:
+    _assert_not_demo(x_demo_mode)
     db = DatabaseService()
     db.delete_tracked_target(target_id)
     return {"deleted": target_id}
